@@ -1,0 +1,9 @@
+{
+  "name": "trainsim",
+  "version": "1.0.0",
+  "private": true,
+  "description": "3D Railway Simulator built with Three.js",
+  "scripts": {
+    "test": "node --check js/game.js && node --check js/train.js && node --check js/track.js && node --check js/builder.js && node --check js/3d/scene.js && node --check js/3d/terrain.js && node --check js/3d/models.js"
+  }
+}
