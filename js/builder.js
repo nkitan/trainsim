@@ -1,5 +1,5 @@
 /**
- * Builder.js - Handles track building functionality
+ * Builder.js - Handles interactive track building functionality
  */
 class TrackBuilder {
     constructor(scene, track, models) {
@@ -9,420 +9,307 @@ class TrackBuilder {
         this.isActive = false;
         this.buildMode = 'track'; // 'track', 'station', 'signal'
         this.deleteMode = false;
-        
+
         // For track building
         this.startPoint = null;
         this.endPoint = null;
         this.previewMesh = null;
         this.trackType = 'straight'; // 'straight' or 'curve'
-        
+
         // For curved tracks
         this.curveCenter = null;
         this.curveRadius = 20;
-        this.curveAngle = Math.PI/2;
-        
-        // Initialize UI elements
+        this.curveAngle = Math.PI / 2;
+        this.curveStartAngle = 0;
+
+        // Last hovered segment (for Delete key)
+        this.lastHitSegment = null;
+
+        // UI elements
         this.buildControls = document.getElementById('buildControls');
         this.addTrackBtn = document.getElementById('addTrackBtn');
         this.addStationBtn = document.getElementById('addStationBtn');
         this.addSignalBtn = document.getElementById('addSignalBtn');
         this.deleteBtn = document.getElementById('deleteBtn');
-        
-        // Initialize event listeners
+        this.trackTypeBtn = document.getElementById('trackTypeBtn');
+
         this.initEventListeners();
     }
-    
+
     initEventListeners() {
-        // Build mode buttons
         this.addTrackBtn.addEventListener('click', () => this.setBuildMode('track'));
         this.addStationBtn.addEventListener('click', () => this.setBuildMode('station'));
         this.addSignalBtn.addEventListener('click', () => this.setBuildMode('signal'));
         this.deleteBtn.addEventListener('click', () => this.toggleDeleteMode());
-        
-        // Mouse events for building
+        if (this.trackTypeBtn) {
+            this.trackTypeBtn.addEventListener('click', () => this.toggleTrackType());
+        }
+
         this.scene.renderer.domElement.addEventListener('click', (event) => this.handleClick(event));
         this.scene.renderer.domElement.addEventListener('mousemove', (event) => this.handleMouseMove(event));
-        
-        // Keyboard events for building
+
         document.addEventListener('keydown', (event) => {
             if (!this.isActive) return;
-            
+            const tag = event.target && event.target.tagName;
+            if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
             switch (event.key) {
                 case 'Escape':
                     this.cancelCurrentAction();
                     break;
                 case 'r':
+                case 'R':
                     this.toggleTrackType();
                     break;
                 case 'Delete':
                 case 'Backspace':
-                    if (this.selectedObject) {
-                        this.deleteSelectedObject();
+                    if (this.lastHitSegment) {
+                        this.deleteSegment(this.lastHitSegment);
                     }
                     break;
             }
         });
     }
-    
+
     activate() {
         this.isActive = true;
         this.buildControls.classList.add('active');
-        this.scene.setFirstPersonMode(false); // Ensure we're in orbit mode for building
+        this.scene.setFirstPersonMode(false); // Orbit camera is used for building
+        this.setBuildMode(this.buildMode);
     }
-    
+
     deactivate() {
         this.isActive = false;
         this.buildControls.classList.remove('active');
+        this.deleteMode = false;
+        this.deleteBtn.classList.remove('active');
         this.cancelCurrentAction();
+        this.lastHitSegment = null;
     }
-    
+
     setBuildMode(mode) {
         this.buildMode = mode;
         this.deleteMode = false;
+        this.deleteBtn.classList.remove('active');
         this.cancelCurrentAction();
-        
-        // Update UI
+
         this.addTrackBtn.classList.toggle('active', mode === 'track');
         this.addStationBtn.classList.toggle('active', mode === 'station');
         this.addSignalBtn.classList.toggle('active', mode === 'signal');
-        this.deleteBtn.classList.remove('active');
+        if (this.trackTypeBtn) {
+            this.trackTypeBtn.disabled = mode !== 'track';
+            this.updateTrackTypeButton();
+        }
     }
-    
+
+    updateTrackTypeButton() {
+        if (this.trackTypeBtn) {
+            this.trackTypeBtn.textContent = `Track: ${this.trackType === 'curve' ? 'Curve' : 'Straight'} (R)`;
+        }
+    }
+
     toggleDeleteMode() {
         this.deleteMode = !this.deleteMode;
         this.cancelCurrentAction();
-        
-        // Update UI
+        this.lastHitSegment = null;
+
         this.deleteBtn.classList.toggle('active', this.deleteMode);
         this.addTrackBtn.classList.remove('active');
         this.addStationBtn.classList.remove('active');
         this.addSignalBtn.classList.remove('active');
     }
-    
+
     toggleTrackType() {
-        if (this.buildMode === 'track') {
-            this.trackType = this.trackType === 'straight' ? 'curve' : 'straight';
-            this.updatePreview();
-        }
+        if (this.buildMode !== 'track') return;
+        this.trackType = this.trackType === 'straight' ? 'curve' : 'straight';
+        this.updateTrackTypeButton();
+        this.updatePreview();
     }
-    
+
+    removePreviewMesh() {
+        if (!this.previewMesh) return;
+        this.scene.scene.remove(this.previewMesh);
+        if (this.previewMesh.geometry && this.previewMesh.geometry.dispose) {
+            this.previewMesh.geometry.dispose();
+        }
+        if (this.previewMesh.material && this.previewMesh.material.dispose) {
+            this.previewMesh.material.dispose();
+        }
+        this.previewMesh = null;
+    }
+
     cancelCurrentAction() {
         this.startPoint = null;
         this.endPoint = null;
-        
-        if (this.previewMesh) {
-            this.scene.scene.remove(this.previewMesh);
-            this.previewMesh = null;
+        this.removePreviewMesh();
+    }
+
+    getRaycaster(event) {
+        const rect = this.scene.renderer.domElement.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        const mouse = new THREE.Vector2(
+            ((event.clientX - rect.left) / rect.width) * 2 - 1,
+            -((event.clientY - rect.top) / rect.height) * 2 + 1
+        );
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera(mouse, this.scene.camera);
+        return raycaster;
+    }
+
+    getGroundPoint(raycaster) {
+        if (!raycaster) return null;
+        const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        const point = new THREE.Vector3();
+        return raycaster.ray.intersectPlane(groundPlane, point) ? point : null;
+    }
+
+    getSegmentAt(raycaster) {
+        if (!raycaster) return null;
+        const intersects = raycaster.intersectObjects(this.scene.trackGroup.children, true);
+        if (!intersects.length) return null;
+        return this.track.findSegmentForObject(intersects[0].object);
+    }
+
+    deleteSegment(segment) {
+        if (!segment) return;
+        this.scene.trackGroup.remove(segment.mesh);
+        this.track.removeSegment(segment);
+        if (this.lastHitSegment === segment) {
+            this.lastHitSegment = null;
         }
     }
-    
+
+    rebuildSegment(segment) {
+        this.scene.trackGroup.remove(segment.mesh);
+        segment.createMesh();
+        this.scene.trackGroup.add(segment.mesh);
+    }
+
     handleClick(event) {
         if (!this.isActive) return;
-        
-        // Get mouse position
-        const mouse = new THREE.Vector2();
-        mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
-        mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
-        
-        // Raycasting to find intersection with ground plane
-        const raycaster = new THREE.Raycaster();
-        raycaster.setFromCamera(mouse, this.scene.camera);
-        
-        // Create a ground plane for intersection
-        const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-        const intersectionPoint = new THREE.Vector3();
-        raycaster.ray.intersectPlane(groundPlane, intersectionPoint);
-        
+
+        const raycaster = this.getRaycaster(event);
+        const groundPoint = this.getGroundPoint(raycaster);
+        if (!groundPoint) return;
+
         if (this.deleteMode) {
-            // Check for intersection with track segments
-            const intersects = raycaster.intersectObjects(this.scene.trackGroup.children, true);
-            
-            if (intersects.length > 0) {
-                // Find the track segment that contains this mesh
-                const mesh = intersects[0].object;
-                let segmentToDelete = null;
-                
-                for (const segment of this.track.segments) {
-                    if (segment.mesh === mesh || segment.mesh.children.includes(mesh)) {
-                        segmentToDelete = segment;
-                        break;
-                    }
-                }
-                
-                if (segmentToDelete) {
-                    // Remove the segment
-                    this.scene.trackGroup.remove(segmentToDelete.mesh);
-                    this.track.removeSegment(segmentToDelete);
-                }
-            }
-        } else if (this.buildMode === 'track') {
-            if (!this.startPoint) {
-                // First click - set start point
-                this.startPoint = intersectionPoint.clone();
-                
-                // Create preview mesh
-                this.createPreviewMesh();
-            } else {
-                // Second click - set end point and create track
-                this.endPoint = intersectionPoint.clone();
-                
-                if (this.trackType === 'straight') {
-                    // Create straight track segment
-                    const segment = this.track.addSegment({
-                        type: 'straight',
-                        startX: this.startPoint.x,
-                        startY: this.startPoint.y,
-                        startZ: this.startPoint.z,
-                        endX: this.endPoint.x,
-                        endY: this.endPoint.y,
-                        endZ: this.endPoint.z
-                    });
-                    
-                    // Add to scene
-                    this.scene.trackGroup.add(segment.mesh);
-                } else if (this.trackType === 'curve') {
-                    // Calculate curve parameters
-                    this.calculateCurveParameters();
-                    
-                    // Create curved track segment
-                    const segment = this.track.addSegment({
-                        type: 'curve',
-                        center: this.curveCenter,
-                        radius: this.curveRadius,
-                        angle: this.curveAngle
-                    });
-                    
-                    // Add to scene
-                    this.scene.trackGroup.add(segment.mesh);
-                }
-                
-                // Reset for next track segment
-                this.cancelCurrentAction();
-            }
-        } else if (this.buildMode === 'station') {
-            // Check for intersection with track segments
-            const intersects = raycaster.intersectObjects(this.scene.trackGroup.children, true);
-            
-            if (intersects.length > 0) {
-                // Find the track segment that contains this mesh
-                const mesh = intersects[0].object;
-                let segment = null;
-                
-                for (const s of this.track.segments) {
-                    if (s.mesh === mesh || s.mesh.children.includes(mesh)) {
-                        segment = s;
-                        break;
-                    }
-                }
-                
-                if (segment) {
-                    // Calculate position along the track
-                    let position;
-                    
-                    if (segment.type === 'straight') {
-                        // Project the intersection point onto the track line
-                        const line = new THREE.Line3(segment.start, segment.end);
-                        const closestPoint = new THREE.Vector3();
-                        line.closestPointToPoint(intersectionPoint, true, closestPoint);
-                        
-                        // Calculate position as a fraction of track length
-                        position = segment.start.distanceTo(closestPoint) / segment.length;
-                    } else if (segment.type === 'curve') {
-                        // Calculate angle from center to intersection point
-                        const toPoint = new THREE.Vector3().subVectors(intersectionPoint, segment.center);
-                        const angle = Math.atan2(toPoint.z, toPoint.x);
-                        
-                        // Normalize angle to [0, segment.angle]
-                        let normalizedAngle = angle;
-                        if (normalizedAngle < 0) normalizedAngle += Math.PI * 2;
-                        
-                        // Calculate position as a fraction of track angle
-                        position = normalizedAngle / segment.angle;
-                    }
-                    
-                    // Add station to the segment
-                    segment.stations.push({
-                        name: 'New Station',
-                        position: position
-                    });
-                    
-                    // Recreate the segment mesh
-                    this.scene.trackGroup.remove(segment.mesh);
-                    segment.createMesh();
-                    this.scene.trackGroup.add(segment.mesh);
-                }
-            }
-        } else if (this.buildMode === 'signal') {
-            // Check for intersection with track segments
-            const intersects = raycaster.intersectObjects(this.scene.trackGroup.children, true);
-            
-            if (intersects.length > 0) {
-                // Find the track segment that contains this mesh
-                const mesh = intersects[0].object;
-                let segment = null;
-                
-                for (const s of this.track.segments) {
-                    if (s.mesh === mesh || s.mesh.children.includes(mesh)) {
-                        segment = s;
-                        break;
-                    }
-                }
-                
-                if (segment) {
-                    // Calculate position along the track
-                    let position;
-                    
-                    if (segment.type === 'straight') {
-                        // Project the intersection point onto the track line
-                        const line = new THREE.Line3(segment.start, segment.end);
-                        const closestPoint = new THREE.Vector3();
-                        line.closestPointToPoint(intersectionPoint, true, closestPoint);
-                        
-                        // Calculate position as a fraction of track length
-                        position = segment.start.distanceTo(closestPoint) / segment.length;
-                    } else if (segment.type === 'curve') {
-                        // Calculate angle from center to intersection point
-                        const toPoint = new THREE.Vector3().subVectors(intersectionPoint, segment.center);
-                        const angle = Math.atan2(toPoint.z, toPoint.x);
-                        
-                        // Normalize angle to [0, segment.angle]
-                        let normalizedAngle = angle;
-                        if (normalizedAngle < 0) normalizedAngle += Math.PI * 2;
-                        
-                        // Calculate position as a fraction of track angle
-                        position = normalizedAngle / segment.angle;
-                    }
-                    
-                    // Add signal to the segment
-                    segment.signals.push({
-                        position: position,
-                        state: 'green'
-                    });
-                    
-                    // Recreate the segment mesh
-                    this.scene.trackGroup.remove(segment.mesh);
-                    segment.createMesh();
-                    this.scene.trackGroup.add(segment.mesh);
-                }
-            }
+            const segment = this.getSegmentAt(raycaster);
+            if (segment) this.deleteSegment(segment);
+            return;
         }
+
+        if (this.buildMode === 'track') {
+            if (!this.startPoint) {
+                this.startPoint = groundPoint.clone();
+                this.createPreviewMesh();
+                return;
+            }
+
+            this.endPoint = groundPoint.clone();
+            if (this.startPoint.distanceTo(this.endPoint) < 1) {
+                this.cancelCurrentAction();
+                return;
+            }
+
+            let segment;
+            if (this.trackType === 'straight') {
+                segment = this.track.addSegment({
+                    type: 'straight',
+                    startX: this.startPoint.x,
+                    startY: this.startPoint.y,
+                    startZ: this.startPoint.z,
+                    endX: this.endPoint.x,
+                    endY: this.endPoint.y,
+                    endZ: this.endPoint.z
+                });
+            } else {
+                this.calculateCurveParameters();
+                segment = this.track.addSegment({
+                    type: 'curve',
+                    center: this.curveCenter,
+                    radius: this.curveRadius,
+                    angle: this.curveAngle,
+                    startAngle: this.curveStartAngle
+                });
+            }
+            this.scene.trackGroup.add(segment.mesh);
+            this.cancelCurrentAction();
+            return;
+        }
+
+        // Station / signal placement requires clicking near a track segment
+        const segment = this.getSegmentAt(raycaster);
+        if (!segment) return;
+        const fraction = segment.getFractionAtPoint(groundPoint);
+
+        if (this.buildMode === 'station') {
+            segment.stations.push({ name: 'New Station', position: fraction });
+        } else if (this.buildMode === 'signal') {
+            segment.signals.push({ position: fraction, state: 'green' });
+        }
+        this.rebuildSegment(segment);
     }
-    
+
     handleMouseMove(event) {
-        if (!this.isActive || !this.startPoint || this.buildMode !== 'track') return;
-        
-        // Get mouse position
-        const mouse = new THREE.Vector2();
-        mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
-        mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
-        
-        // Raycasting to find intersection with ground plane
-        const raycaster = new THREE.Raycaster();
-        raycaster.setFromCamera(mouse, this.scene.camera);
-        
-        // Create a ground plane for intersection
-        const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-        const intersectionPoint = new THREE.Vector3();
-        raycaster.ray.intersectPlane(groundPlane, intersectionPoint);
-        
-        // Update end point
-        this.endPoint = intersectionPoint.clone();
-        
-        // Update preview mesh
+        if (!this.isActive) return;
+        const raycaster = this.getRaycaster(event);
+
+        if (this.deleteMode) {
+            this.lastHitSegment = this.getSegmentAt(raycaster);
+            return;
+        }
+
+        if (!this.startPoint || this.buildMode !== 'track') return;
+        const groundPoint = this.getGroundPoint(raycaster);
+        if (!groundPoint) return;
+        this.endPoint = groundPoint.clone();
         this.updatePreview();
     }
-    
+
     createPreviewMesh() {
-        if (this.previewMesh) {
-            this.scene.scene.remove(this.previewMesh);
-        }
-        
-        this.previewMesh = new THREE.Group();
-        this.scene.scene.add(this.previewMesh);
-        
-        // Add a simple line for now
+        this.removePreviewMesh();
         const geometry = new THREE.BufferGeometry();
         const material = new THREE.LineBasicMaterial({ color: 0x00ff00 });
-        
-        const points = [
-            this.startPoint.clone(),
-            this.startPoint.clone() // Will be updated in updatePreview
-        ];
-        
-        geometry.setFromPoints(points);
-        const line = new THREE.Line(geometry, material);
-        this.previewMesh.add(line);
+        this.previewMesh = new THREE.Line(geometry, material);
+        this.scene.scene.add(this.previewMesh);
     }
-    
+
     updatePreview() {
-        if (!this.previewMesh || !this.startPoint || !this.endPoint) return;
-        
-        // Remove old preview
-        while (this.previewMesh.children.length > 0) {
-            this.previewMesh.remove(this.previewMesh.children[0]);
-        }
-        
+        if (!this.previewMesh || !this.startPoint) return;
+
+        let points;
         if (this.trackType === 'straight') {
-            // Create a line from start to end
-            const geometry = new THREE.BufferGeometry();
-            const material = new THREE.LineBasicMaterial({ color: 0x00ff00 });
-            
-            const points = [
-                this.startPoint.clone(),
-                this.endPoint.clone()
-            ];
-            
-            geometry.setFromPoints(points);
-            const line = new THREE.Line(geometry, material);
-            this.previewMesh.add(line);
-        } else if (this.trackType === 'curve') {
-            // Calculate curve parameters
+            const end = this.endPoint || this.startPoint;
+            points = [this.startPoint.clone(), end.clone()];
+        } else if (this.endPoint) {
             this.calculateCurveParameters();
-            
-            // Create a curve preview
-            if (this.curveCenter && this.curveRadius && this.curveAngle) {
-                const curve = new THREE.EllipseCurve(
-                    this.curveCenter.x, this.curveCenter.z, // Center x, z
-                    this.curveRadius, this.curveRadius, // xRadius, yRadius
-                    0, this.curveAngle, // startAngle, endAngle
-                    false, // clockwise
-                    0 // rotation
-                );
-                
-                const points = curve.getPoints(50);
-                const geometry = new THREE.BufferGeometry().setFromPoints(
-                    points.map(p => new THREE.Vector3(p.x, 0, p.y))
-                );
-                
-                const material = new THREE.LineBasicMaterial({ color: 0x00ff00 });
-                const curveObject = new THREE.Line(geometry, material);
-                this.previewMesh.add(curveObject);
-            }
+            const curve = new THREE.EllipseCurve(
+                this.curveCenter.x, this.curveCenter.z,
+                this.curveRadius, this.curveRadius,
+                this.curveStartAngle, this.curveStartAngle + this.curveAngle,
+                false, 0
+            );
+            points = curve.getPoints(50).map(p => new THREE.Vector3(p.x, 0, p.y));
+        } else {
+            points = [this.startPoint.clone(), this.startPoint.clone()];
         }
+        this.previewMesh.geometry.setFromPoints(points);
     }
-    
+
     calculateCurveParameters() {
         if (!this.startPoint || !this.endPoint) return;
-        
-        // Calculate the midpoint between start and end
-        const midpoint = new THREE.Vector3().addVectors(this.startPoint, this.endPoint).multiplyScalar(0.5);
-        
-        // Calculate the direction vector from start to end
-        const direction = new THREE.Vector3().subVectors(this.endPoint, this.startPoint).normalize();
-        
-        // Calculate a perpendicular vector
-        const perpendicular = new THREE.Vector3(-direction.z, 0, direction.x);
-        
-        // Calculate the distance between start and end
+
+        // Semicircle whose diameter is the chord between the two clicks.
+        const midpoint = new THREE.Vector3()
+            .addVectors(this.startPoint, this.endPoint)
+            .multiplyScalar(0.5);
         const distance = this.startPoint.distanceTo(this.endPoint);
-        
-        // Calculate the radius (half the distance)
-        this.curveRadius = distance / 2;
-        
-        // Calculate the center point
-        this.curveCenter = new THREE.Vector3().addVectors(midpoint, perpendicular.multiplyScalar(this.curveRadius));
-        
-        // Calculate the angle
-        this.curveAngle = Math.PI; // Half circle by default
+        this.curveRadius = Math.max(0.5, distance / 2);
+        this.curveCenter = midpoint.clone();
+        this.curveStartAngle = Math.atan2(
+            this.startPoint.z - this.curveCenter.z,
+            this.startPoint.x - this.curveCenter.x
+        );
+        this.curveAngle = Math.PI;
     }
 }

@@ -9,8 +9,6 @@
     <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/build/three.min.js"></script>
     <!-- OrbitControls for camera manipulation -->
     <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/examples/js/controls/OrbitControls.js"></script>
-    <!-- First-person controls -->
-    <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/examples/js/controls/PointerLockControls.js"></script>
 </head>
 <body>
     <div class="game-container">
@@ -28,17 +26,18 @@
                 <button id="driveModeBtn">Drive Mode</button>
             </div>
         </div>
-        
+
         <div class="game-view">
             <div id="gameCanvas"></div>
             <div id="buildControls" class="build-controls">
                 <button id="addTrackBtn">Add Track</button>
+                <button id="trackTypeBtn">Track: Straight (R)</button>
                 <button id="addStationBtn">Add Station</button>
                 <button id="addSignalBtn">Add Signal</button>
                 <button id="deleteBtn">Delete</button>
             </div>
         </div>
-        
+
         <div class="dashboard">
             <div class="gauge">
                 <label>Speed (km/h)</label>

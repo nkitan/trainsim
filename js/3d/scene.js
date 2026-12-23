@@ -3,60 +3,51 @@
  */
 class Scene3D {
     constructor() {
-        // Create the scene
         this.scene = new THREE.Scene();
-        this.scene.background = new THREE.Color(0x87CEEB); // Sky blue
-        
-        // Create the camera
+        this.scene.background = new THREE.Color(0x87CEEB);
+
         this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 10000);
         this.camera.position.set(0, 2, 5);
-        
-        // Create the renderer
+
         this.renderer = new THREE.WebGLRenderer({ antialias: true });
         this.renderer.setSize(window.innerWidth, window.innerHeight);
         this.renderer.shadowMap.enabled = true;
         this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-        
-        // Add renderer to the DOM
+
         const container = document.getElementById('gameCanvas');
         container.appendChild(this.renderer.domElement);
-        
-        // Set up lighting
+
         this.setupLights();
-        
-        // Set up controls
-        this.setupControls();
-        
-        // Handle window resize
-        window.addEventListener('resize', () => this.onWindowResize(), false);
-        
-        // First-person mode flag
+
+        // First-person state (native pointer lock avoids competing controllers)
         this.firstPersonMode = false;
-        
-        // Create a group for the train
+        this.isPointerLocked = false;
+        this.fpYaw = 0;
+        this.fpPitch = 0;
+        this.savedOrbit = null;
+
+        this.setupControls();
+
+        window.addEventListener('resize', () => this.onWindowResize(), false);
+
         this.trainGroup = new THREE.Group();
         this.scene.add(this.trainGroup);
-        
-        // Create a group for the tracks
+
         this.trackGroup = new THREE.Group();
         this.scene.add(this.trackGroup);
-        
-        // Create a group for the terrain
+
         this.terrainGroup = new THREE.Group();
         this.scene.add(this.terrainGroup);
     }
-    
+
     setupLights() {
-        // Ambient light
         const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
         this.scene.add(ambientLight);
-        
-        // Directional light (sun)
+
         const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
         directionalLight.position.set(100, 100, 50);
         directionalLight.castShadow = true;
-        
-        // Set up shadow properties
+
         directionalLight.shadow.mapSize.width = 2048;
         directionalLight.shadow.mapSize.height = 2048;
         directionalLight.shadow.camera.near = 0.5;
@@ -65,97 +56,125 @@ class Scene3D {
         directionalLight.shadow.camera.right = 100;
         directionalLight.shadow.camera.top = 100;
         directionalLight.shadow.camera.bottom = -100;
-        
+
         this.scene.add(directionalLight);
     }
-    
+
     setupControls() {
-        // Orbit controls for build mode
         this.orbitControls = new THREE.OrbitControls(this.camera, this.renderer.domElement);
         this.orbitControls.enableDamping = true;
         this.orbitControls.dampingFactor = 0.25;
         this.orbitControls.screenSpacePanning = false;
         this.orbitControls.maxPolarAngle = Math.PI / 2;
         this.orbitControls.enabled = true;
-        
-        // First-person controls for drive mode
-        this.fpControls = new THREE.PointerLockControls(this.camera, this.renderer.domElement);
-        
-        // Add event listener for locking/unlocking controls
-        document.addEventListener('click', () => {
-            if (this.firstPersonMode && !this.fpControls.isLocked) {
-                this.fpControls.lock();
+
+        const canvas = this.renderer.domElement;
+        canvas.addEventListener('click', () => {
+            if (this.firstPersonMode && document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+                canvas.requestPointerLock();
             }
         });
+        document.addEventListener('pointerlockchange', () => {
+            this.isPointerLocked = document.pointerLockElement === canvas;
+        });
+        document.addEventListener('mousemove', (event) => {
+            if (!this.firstPersonMode || !this.isPointerLocked) return;
+            this.fpYaw -= event.movementX * 0.002;
+            this.fpPitch = Math.max(-1.2, Math.min(1.2, this.fpPitch - event.movementY * 0.002));
+        });
     }
-    
+
     onWindowResize() {
         this.camera.aspect = window.innerWidth / window.innerHeight;
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(window.innerWidth, window.innerHeight);
     }
-    
+
     setFirstPersonMode(enabled) {
+        if (enabled === this.firstPersonMode) return;
         this.firstPersonMode = enabled;
-        
+
         if (enabled) {
-            // Disable orbit controls
+            this.savedOrbit = {
+                position: this.camera.position.clone(),
+                target: this.orbitControls.target.clone()
+            };
             this.orbitControls.enabled = false;
-            
-            // Enable first-person controls
-            this.fpControls.enabled = true;
+            this.fpYaw = 0;
+            this.fpPitch = 0;
         } else {
-            // Enable orbit controls
             this.orbitControls.enabled = true;
-            
-            // Disable first-person controls
-            if (this.fpControls.isLocked) {
-                this.fpControls.unlock();
+            if (document.pointerLockElement === this.renderer.domElement && document.exitPointerLock) {
+                document.exitPointerLock();
+            }
+            if (this.savedOrbit) {
+                this.camera.position.copy(this.savedOrbit.position);
+                this.orbitControls.target.copy(this.savedOrbit.target);
+                this.savedOrbit = null;
+                this.orbitControls.update();
             }
         }
     }
-    
+
     attachCameraToTrain(train) {
-        if (this.firstPersonMode) {
-            // Position camera at the front of the train
-            this.camera.position.set(
-                train.position.x + train.direction.x * 5,
-                train.position.y + 2.5, // Height of driver's cabin
-                train.position.z + train.direction.z * 5
-            );
-            
-            // Look in the direction of travel
-            this.camera.lookAt(
-                train.position.x + train.direction.x * 100,
-                train.position.y + 2.5,
-                train.position.z + train.direction.z * 100
-            );
+        if (!this.firstPersonMode) return;
+        const forward = train.direction.clone();
+        forward.y = 0;
+        if (forward.lengthSq() < 1e-12) {
+            forward.set(1, 0, 0);
+        } else {
+            forward.normalize();
         }
+
+        this.camera.position.set(
+            train.position.x + forward.x * 5.2,
+            train.position.y + 4.0,
+            train.position.z + forward.z * 5.2
+        );
+
+        const lookDirection = forward.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), this.fpYaw);
+        lookDirection.y = Math.tan(this.fpPitch);
+        lookDirection.normalize();
+        this.camera.lookAt(
+            this.camera.position.x + lookDirection.x * 100,
+            this.camera.position.y + lookDirection.y * 100,
+            this.camera.position.z + lookDirection.z * 100
+        );
     }
-    
+
+    followTrain(previousPosition, currentPosition) {
+        if (this.firstPersonMode) return;
+        const delta = new THREE.Vector3().subVectors(currentPosition, previousPosition);
+        if (delta.lengthSq() < 1e-12) return;
+        this.camera.position.add(delta);
+        this.orbitControls.target.add(delta);
+    }
+
+    frameOn(position) {
+        const target = new THREE.Vector3(position.x, position.y + 1, position.z);
+        this.orbitControls.target.copy(target);
+        this.camera.position.set(target.x - 18, target.y + 20, target.z + 38);
+        this.orbitControls.update();
+    }
+
     render() {
         if (this.orbitControls.enabled) {
             this.orbitControls.update();
         }
-        
         this.renderer.render(this.scene, this.camera);
     }
-    
-    // Add a new track segment to the scene
+
     addTrackSegment(segment) {
         this.trackGroup.add(segment.mesh);
     }
-    
-    // Remove a track segment from the scene
+
     removeTrackSegment(segment) {
         this.trackGroup.remove(segment.mesh);
     }
-    
-    // Clear all tracks from the scene
+
     clearTracks() {
         while (this.trackGroup.children.length > 0) {
-            const object = this.trackGroup.children[0];
-            this.trackGroup.remove(object);
+            this.trackGroup.remove(this.trackGroup.children[0]);
         }
     }
 }
